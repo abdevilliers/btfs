@@ -24,7 +24,7 @@
 typedef struct { uint32_t child[FANOUT]; } Node;   // entry
 
 typedef struct {
-    Disk      *disk;
+    Disk      *disk; // can be either RamDisk or FileDisk (check comments in disk.c)
     Allocator *alloc;
     uint32_t   root;   // 0 means the tree is empty
 } CowTree;
@@ -45,6 +45,7 @@ void cowtree_drop(Disk *d, Allocator *a, uint32_t blk, int level);
 
 /* Visit every block reachable from root. If visit() returns 0 the
  * children of that node are not visited. */
+ // this is a pointer to a function that takes block level and context, and returns int; if it returns 0 then the children of that node are not visited
 typedef int (*cowtree_visit_fn)(uint32_t blk, int level, void *ctx);
 void cowtree_visit(Disk *d, uint32_t root, cowtree_visit_fn visit, void *ctx);
 

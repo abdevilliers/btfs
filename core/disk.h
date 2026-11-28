@@ -1,8 +1,4 @@
-/* disk.h - an abstract block device (btrfs counterpart: the block device).
- *
- * A Disk is a base struct plus a table of methods. A concrete disk
- * (RAM disk, file disk) embeds `Disk` as its first member and fills in
- * the table. Everything above this layer only calls disk_read/disk_write.
+/* disk.h - an abstract block device
  */
 #ifndef DISK_H
 #define DISK_H
@@ -19,12 +15,12 @@ typedef struct DiskOps {
     void (*write)(Disk *, uint32_t blk, const void *buf);
     void (*flush)(Disk *);
     void (*destroy)(Disk *);
-} DiskOps;                       /* abstract methods */
+} DiskOps;                       // ops struct for each disk
 
 struct Disk {
     const DiskOps *ops;
     uint32_t nblocks;
-    unsigned long reads, writes; /* statistics, shown by the shell */
+    unsigned long reads, writes; // number of reads and writes per disk
 };
 
 void disk_read(Disk *d, uint32_t blk, void *buf);
@@ -32,8 +28,7 @@ void disk_write(Disk *d, uint32_t blk, const void *buf);
 void disk_flush(Disk *d);
 void disk_destroy(Disk *d);
 
-/* Concrete disks */
-Disk *ramdisk_create(void);                          /* lives in memory */
-Disk *filedisk_open(const char *path, int *existed); /* survives restarts */
+Disk *ramdisk_create(void);                          // create a "disk" in memory
+Disk *filedisk_open(const char *path, int *existed); // 
 
 #endif

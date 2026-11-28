@@ -1,14 +1,17 @@
-/* volume.h - the live tree + a root table of named trees
- * (btrfs counterpart: the root tree + subvolumes/snapshots).
- *
- * On-disk layout (block = 4 KiB):
- *   0      boot block (unused)
- *   1      superblock            (written by recovery)
- *   2      superblock mirror
- *   3, 4   slot 0: root table, refcount table
- *   5, 6   slot 1: root table, refcount table
- *   7 ..   tree nodes and data blocks, handed out by the allocator
- */
+/* volume.h - the live tree + a root table of named trees*/
+
+// good morning sir
+
+
+ /**
+ Disk layout 
+ 0 = boot block (not used)
+ 1 = superblock
+ 2 = superblock mirror
+ 3, 4 = slot 0 root table refcount table
+ 5, 6 = slot 1 root table refcount table 
+ 7 .. = tree nodes + data blocks; this is given as first to the allocator
+  */
 #ifndef VOLUME_H
 #define VOLUME_H
 
@@ -19,34 +22,40 @@
 
 #define SB_PRIMARY   1u
 #define SB_MIRROR    2u
-#define SLOT_BASE    3u          /* slot s: table at 3+2s, refs at 4+2s */
+#define SLOT_BASE    3u          // slot s: table at 3+2s, refs at 4+2s 
 #define FIRST_FREE   7u
 
 #define MAX_CKPT     16
 #define CKPT_NAME    32
 
-/* One entry per checkpoint. It holds one reference to its tree's root. */
+// One entry per checkpoint. It holds one reference to its tree's root. 
 typedef struct {
     uint32_t used;
-    uint32_t id;           /* creation order: 1, 2, 3 ... */
-    uint32_t root;         /* the tree's root block */
+    uint32_t id;           
+    uint32_t root;         // root block
     uint32_t pad;
-    uint64_t generation;   /* commit number when it was taken */
+    uint64_t generation;   // commit number
     char     name[CKPT_NAME];
 } RootEntry;
 
 typedef struct {
     Disk      *disk;
     Allocator *alloc;
-    CowTree    live;                 /* the writable tree */
-    RootEntry  table[MAX_CKPT];      /* the root table: checkpoints */
+    CowTree    live;                 // the current btree in focus; you can write to the live tree
+    RootEntry  table[MAX_CKPT];      // ckpt table
     uint32_t   next_id;
-    uint64_t   generation;           /* last committed generation */
-    uint32_t   sb_slot;              /* slot used by the last commit */
+    uint64_t   generation;           // gen number
+    uint32_t   sb_slot;              // variable used for slotting, could be restricted to 1 and 0, but this gives alignment
 } Volume;
 
-Volume *vol_create(Disk *d);      /* empty volume in memory (no disk writes) */
-void    vol_free(Volume *v);      /* forget the in-memory state (disk untouched) */
+/**
+Slotting:
+the idea is to write the changes into a different slot as the one last written to
+this kind of ping pong system allows you to have a recovery after a crash
+ */
+
+Volume *vol_create(Disk *d);      // empty volume in memory
+void    vol_free(Volume *v);      /* forget the in-memory state*/
 
 /* Page I/O on the live tree. Every write goes to a NEW data block. */
 void vol_write_page(Volume *v, uint32_t page, const void *data);
@@ -55,8 +64,8 @@ void vol_read_page(const CowTree *t, uint32_t page, void *buf);
 /* A read-only view of any tree root (live or checkpoint). */
 CowTree vol_tree(Volume *v, uint32_t root);
 
-/* Consistency check: recompute every refcount from the trees and compare.
- * Returns the number of blocks whose count is wrong (0 = healthy). */
+// returns the number of blocks whose refcount is incorrect; 0 = healthy
+// toy version of fsck 
 int vol_check(Volume *v);
 
 #endif
