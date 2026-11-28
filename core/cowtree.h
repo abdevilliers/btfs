@@ -1,5 +1,4 @@
-/* cowtree.h - a copy-on-write tree mapping page number -> data block
- * (btrfs counterpart: a subvolume's FS tree).
+/* cowtree.h - to map  
  *
  * Shape: DEPTH levels of nodes, each node has FANOUT children.
  * Level-1 nodes point at data blocks; higher nodes point at nodes.
@@ -20,22 +19,25 @@
 
 #define FANOUT    4
 #define DEPTH     4
-#define MAX_PAGES 256u   /* FANOUT^DEPTH */
+#define MAX_PAGES 256u   // 4^4 ; shouldve been modifiable 
 
-typedef struct { uint32_t child[FANOUT]; } Node;   /* one node per block */
+typedef struct { uint32_t child[FANOUT]; } Node;   // entry
 
 typedef struct {
     Disk      *disk;
     Allocator *alloc;
-    uint32_t   root;    /* 0 = empty tree */
+    uint32_t   root;   // 0 means the tree is empty
 } CowTree;
 
-/* Data block of `page`, or 0 if the page was never written. */
+// return block of page; 0 if page not pointed to a blk
 uint32_t cowtree_get(const CowTree *t, uint32_t page);
 
-/* Point `page` at `blk`. The caller already holds one reference on blk;
- * that reference moves into the tree. The page's old block loses one.
- * blk == 0 clears the page. */
+/**
+point page to blk
+does 2 things:
+1. increase ref count of blk
+2. decrease ref count of previous blk that page was pointed to
+ */
 void cowtree_set(CowTree *t, uint32_t page, uint32_t blk);
 
 /* Drop one reference to a subtree; frees whatever only it used. */
