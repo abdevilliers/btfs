@@ -4,8 +4,7 @@
 static FdTable g_fdt; // global fd table
 
 static page_t file_page(uint32_t inode_slot, uint32_t k) {
-    return (DATA_PAGE + inode_slot*PAGEPERFILE + k);
-    // kth data block of inode_slot
+    return (DATA_PAGE + inode_slot * PAGEPERFILE + k);
 }
 
 static void load_inodes(Volume *v, InodeTable *it) {
@@ -23,49 +22,46 @@ static void save_inodes(Volume *v, const InodeTable *it) {
 static void load_dentries(Volume *v, DentryTable *dt) {
     uint8_t buf[BLOCK_SIZE] = {0};
     vol_read_page(&v->live, DENTRY_PAGE, buf);
-    memcpy(it, buf, sizeof(*dt));
+    memcpy(dt, buf, sizeof(*dt));
 }
 
 static void save_dentries(Volume *v, const DentryTable *dt) {
     uint8_t buf[BLOCK_SIZE] = {0};
-    memcpy(buf, it, sizeof(*dt));
+    memcpy(buf, dt, sizeof(*dt));
     vol_write_page(v, DENTRY_PAGE, buf);
 }
 
 static int dentry_find(const DentryTable *dt, const char *name) {
-    int i;
-    for(i = 0; i < MAXDENTRIES; i++) {
-        if(!dt->entries[i].used) continue; // if not used then continue
-        if(!strcmp(dt->entries[i].name, name)) return i;
+    for (int i = 0; i < MAXDENTRIES; i++) {
+        if (!dt->entries[i].used) continue;
+        if (!strcmp(dt->entries[i].name, name)) return i;
     }
     return -1;
 }
 
 static int dentry_alloc(const DentryTable *dt) {
-    int i;
-    for(i = 0; i < MAXDENTRIES; i++) {
-        if(dt->entries[i].used == 0) return i;
-    }
-    return -1;
-}
-static int inode_alloc(const InodeTable *it) {
-    int i;
-    for(i = 0; i < MAXFILES; i++) {
-        if(it->entries[i].type == INODE_FREE) return i;
+    for (int i = 0; i < MAXDENTRIES; i++) {
+        if (dt->entries[i].used == 0) return i;
     }
     return -1;
 }
 
-static int fd_alloc() {
-    int i;
-    for(i = 0; i < MAXOPENFILES; i++) 
-        if(g_fdt.slots[i].used == 0) return i;
+static int inode_alloc(const InodeTable *it) {
+    for (int i = 0; i < MAXFILES; i++) {
+        if (it->entries[i].type == INODE_FREE) return i;
+    }
+    return -1;
+}
+
+static int fd_alloc(void) {
+    for (int i = 0; i < MAXOPENFILES; i++) {
+        if (g_fdt.slots[i].used == 0) return i;
+    }
     return -1;
 }
 
 static FsFile *fd_get(int fd) {
-    if(fd < 0 || fd >= MAXOPENFILES || !g_fdt.slots[i].used) return NULL;
-
+    if (fd < 0 || fd >= MAXOPENFILES || !g_fdt.slots[fd].used) return NULL;
     return &g_fdt.slots[fd];
 }
 
@@ -122,4 +118,42 @@ int bfopen(Volume *v, const char *name, int flags) {
     return fd;
 }
 
+int bfcreat(Volume *v, const char *name, uint32_t mode) {
+    (void)mode;
+    return bfopen(v, name, BF_O_WRONLY | BF_O_CREAT | BF_O_TRUNC);
+}
 
+int32_t bflseek(int fd, int32_t offset, int whence) {
+    FsFile *f = fd_get(fd);
+    if (!f) return -1;
+
+    int64_t new_off = 0;
+    switch (whence) {
+        case BF_SEEK_SET:
+            new_off = offset;
+            break;
+        case BF_SEEK_CUR:
+            new_off = (int64_t)f->offset + offset;
+            break;
+        case BF_SEEK_END: {
+            InodeTable it;
+            load_inodes(f->vol, &it);
+            new_off = (int64_t)it.entries[f->inode_slot].size + offset;
+            break;
+        }
+        default:
+            return -1;
+    }
+
+    if (new_off < 0 || new_off > MAXFILESIZE) return -1;
+    f->offset = (uint32_t)new_off;
+    return (int32_t)new_off;
+}
+
+int bfclose(int fd) {
+    FsFile *f = fd_get(fd);
+    if (!f) return -1;
+
+    memset(f, 0, sizeof(*f));
+    return 0;
+}
