@@ -2,6 +2,7 @@
 #include <string.h>
 
 static FdTable g_fdt; // global fd table
+extern const FileOps btrfs_fops;
 
 static page_t file_page(uint32_t inode_slot, uint32_t k) {
     return (DATA_PAGE + inode_slot * PAGEPERFILE + k);
@@ -113,7 +114,7 @@ int bfopen(Volume *v, const char *name, int flags) {
     g_fdt.slots[fd].inode_slot = inoslot;
     g_fdt.slots[fd].flags = flags;
     g_fdt.slots[fd].offset = (flags & BF_O_APPEND) ? it.entries[inoslot].size : 0;
-    g_fdt.slots[fd].fops = NULL;
+    g_fdt.slots[fd].fops = btrfs_fops;
 
     return fd;
 }
@@ -157,3 +158,155 @@ int bfclose(int fd) {
     memset(f, 0, sizeof(*f));
     return 0;
 }
+
+ssize_t bfread(int fd, void *buf, size_t count) {
+    FsFile *f = fd_get(fd);
+    if(!f) return -1;
+    if(!(f->flags & BF_O_RDONLY)) return -1;
+    if(count == 0) return 0;
+    if(!buf) return -1;
+
+    InodeTable it;
+    load_inodes(f->vol, &it);
+    uint32_t size = it.entries[f->inode_slot].size;
+    if(f->offset >= size) return 0;
+
+    uint32_t avail = size - f->offset;
+    if(count > avail) count = avail; // clamping count to how much is available
+
+    uint8_t *out = (uint8_t *)buf;
+    size_t done = 0;
+    uint8_t pagebuf[BLOCK_SIZE];
+
+    while(done < count) {
+        uint32_t k = f->offset / BLOCK_SIZE;
+        uint32_t page_off = f->offset % BLOCK_SIZE;
+        size_t chunk = BLOCK_SIZE - page_off;
+        if(chunk > count - done) chunk = count - done; // clamping the chunk size
+        vol_read_page(&f->vol->live,  file_page(f->inode_slot, k), pagebuf);
+        memcpy(out + done, pagebuf + page_off, chunk); // copy a chunk that you just read into out
+        done += chunk;
+        f->offset += (uint32_t)chunk;
+    }
+
+    return (ssize_t)done;
+}
+
+ssize_t bfwrite(int fd, const void *buf, size_t count) {
+    FsFile *f = fd_get(fd);
+    if(!f) return -1;
+    if(!(f->flags & BF_O_WRONLY)) return -1;
+    if(count == 0) return 0;
+    if(!buf) return -1;
+    InodeTable it;
+    load_inodes(f->vol, &it);
+    Inode *ino = &it.entries[f->inode_slot];
+    if(f->flags & BF_O_APPEND) {
+        f->offset = ino->size; // jump to current EOF when appending
+    }
+    if(f->offset >= MAXFILESIZE) return -1; // cant write; file full
+
+    uint32_t space = MAXFILESIZE - f->offset;
+    if(count > space) count = space;
+
+    const uint8_t *in = (const uint8_t *)buf;
+    size_t done = 0;
+    uint8_t pagebuf[BLOCK_SIZE];
+    while(done < count) {
+        uint32_t k = f->offset / BLOCK_SIZE;
+        uint32_t page_off = f->offset % BLOCK_SIZE;
+        size_t chunk = BLOCK_SIZE - page_off;
+        if(chunk > count - done) chunk = count - done; // clamping the chunk size
+        // read pagebuf just so that the partial page doesnt wipe out untouched bytes
+        vol_read_page(&f->vol->live, file_page(f->inode_slot, k), pagebuf);
+        memcpy(pagebuf + page_off, in + done, chunk);
+        // now write the the page into the location
+        vol_write_page(f->vol, file_page(f->inode_slot, k), pagebuf);
+
+        f->offset += (uint32_t)chunk;
+        done += chunk;
+    }
+
+    if(f->offset > ino->size) {
+        ino->size = f->offset;
+        save_inodes(f->vol, &it); 
+    }
+
+    return (ssize_t)done;
+}
+
+int bfunlink(Volume *v, const char *name) {
+    if(!v || !name || name[0] == '\0') return -1;
+
+    DentryTable dt;
+    InodeTable it;
+    load_dentries(v, &dt);
+    load_inodes(v, &it);
+
+    int idx = dentry_find(&dt, name);
+    if(idx < 0) return -1;
+
+    uint32_t inoslot = dt.entries[idx].inode_slot;
+
+    // remove the dentry
+    memset(&dt.entries[idx], 0, sizeof(dt.entries[idx]));
+    save_dentries(v, &dt);
+
+    // drop link count; only nuke data blocks if nobody points to this inode anymore
+    if(it.entries[inoslot].nlink > 0) {
+        it.entries[inoslot].nlink--;
+    }
+
+    if(it.entries[inoslot].nlink == 0) {
+        int k;
+        for(k = 0; k < PAGEPERFILE; k++) {
+            cowtree_set(&v->live, file_page(inoslot, k), 0);
+        }
+        // zeroes everything, which also sets type = INODE_FREE (0)
+        memset(&it.entries[inoslot], 0, sizeof(it.entries[inoslot]));
+    }
+
+    save_inodes(v, &it);
+    return 0;
+}
+
+int bfrename(Volume *v, const char *oldname, const char *newname) {
+    if(!v || !oldname || !newname) return -1;
+    if(oldname[0] == '\0' || newname[0] == '\0') return -1;
+    if(strlen(newname) >= NAMELEN) return -1;
+
+    // renaming to itself is a no-op
+    if(!strcmp(oldname, newname)) return 0;
+
+    DentryTable dt;
+    load_dentries(v, &dt);
+
+    int old_idx = dentry_find(&dt, oldname);
+    if(old_idx < 0) return -1;
+
+    // if newname already exists, unlink it first (posix rename overwrites)
+    if(dentry_find(&dt, newname) >= 0) {
+        bfunlink(v, newname);
+        load_dentries(v, &dt); // reload after unlink modified page 1
+        old_idx = dentry_find(&dt, oldname);
+    }
+
+    // inode stays untouched, we only swap the string in the dentry
+    memset(dt.entries[old_idx].name, 0, NAMELEN);
+    strncpy(dt.entries[old_idx].name, newname, NAMELEN - 1);
+    dt.entries[old_idx].name[NAMELEN - 1] = '\0';
+
+    save_dentries(v, &dt);
+    return 0;
+}
+
+const FileOps btrfs_fops = {
+    .open = bfopen,
+    .creat = bfcreat,
+    .read = bfread,
+    .write = bfwrite,
+    .lseek = bflseek,
+    .rename = bfrename,
+    .unlink = bfunlink,
+    .close = bfclose
+};
