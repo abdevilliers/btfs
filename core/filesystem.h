@@ -39,7 +39,10 @@ the filesystem
 typedef uint32_t inotype_t; // specify the type of inode
 typedef uint32_t page_t; //page number
 
-typedef enum { INODE_FREE, INODE_FILE, INODE_DIR } InodeType;
+// INODE_ORPHAN: unlinked (no name, nlink 0) but still open. Its data is kept
+// until the last close. Being in the inode table, the orphan mark is saved
+// with each commit, so after a crash mount can free it (btrfs: ORPHAN items).
+typedef enum { INODE_FREE, INODE_FILE, INODE_DIR, INODE_ORPHAN } InodeType;
 
 typedef struct {
     uint32_t ino;
@@ -104,6 +107,11 @@ int bfcreat(Volume *v, const char *name, uint32_t mode);
 page_t fs_file_page(uint32_t inode_slot, uint32_t k);
 void   fs_load_inodes(const CowTree *t, InodeTable *it);
 void   fs_load_dentries(const CowTree *t, DentryTable *dt);
+
+// orphans: free every orphan inode that no descriptor has open (called by
+// mount after a crash, and after a rollback). Returns how many were freed.
+int    fs_orphan_cleanup(Volume *v);
+int    fs_orphan_count(const CowTree *t);
 
 
 
