@@ -14,13 +14,13 @@ int dup_copy_page(Volume *v, uint32_t from, uint32_t to)
 
 int dup_copy_file(Volume *v, const char *src, const char *dst)
 {
-    Inode si;
+    FsEntry si;
     int s = fs_lookup(&v->live, src, &si);
     if (s < 0 || strcmp(src, dst) == 0) return -1;
     int d = fs_create(v, dst);
     if (d < 0) return -1;
     for (int k = 0; k < PAGES_PER_FILE; k++)
         dup_copy_page(v, fs_data_page(s, k), fs_data_page(d, k));
-    fs_set_size(v, d, si.size);
+    fs_set_size(v, d, si.inode.size);
     return 0;
 }
